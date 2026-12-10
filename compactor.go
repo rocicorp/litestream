@@ -234,34 +234,7 @@ func (c *Compactor) VerifyLevelConsistency(ctx context.Context, level int) error
 	}
 	defer itr.Close()
 
-	// A ladder level skips TXIDs covered by a snapshot (Compact skips source
-	// files the latest snapshot wholly covers), so a gap is valid when a
-	// SnapshotLevel file spans the missing range. Loaded lazily on the first gap so the common (gapless)
-	// path makes no extra request.
-	var snapshots []*ltx.FileInfo
-	snapshotsLoaded := false
-	gapCoveredBySnapshot := func(g0, g1 ltx.TXID) (bool, error) {
-		if !snapshotsLoaded {
-			sitr, err := c.client.LTXFiles(ctx, SnapshotLevel, 0, false)
-			if err != nil {
-				return false, fmt.Errorf("fetch snapshot ltx files: %w", err)
-			}
-			for sitr.Next() {
-				s := *sitr.Item()
-				snapshots = append(snapshots, &s)
-			}
-			if err := sitr.Close(); err != nil {
-				return false, fmt.Errorf("close snapshot iterator: %w", err)
-			}
-			snapshotsLoaded = true
-		}
-		for _, s := range snapshots {
-			if s.MinTXID <= g0 && s.MaxTXID >= g1 {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
+	snapshots := snapshotGapChecker{client: c.client}
 
 	var prevInfo *ltx.FileInfo
 	for itr.Next() {
@@ -277,7 +250,7 @@ func (c *Compactor) VerifyLevelConsistency(ctx context.Context, level int) error
 		expectedMinTXID := prevInfo.MaxTXID + 1
 		if info.MinTXID != expectedMinTXID {
 			if info.MinTXID > expectedMinTXID {
-				covered, err := gapCoveredBySnapshot(expectedMinTXID, info.MinTXID-1)
+				covered, err := snapshots.covers(ctx, expectedMinTXID, info.MinTXID-1)
 				if err != nil {
 					return err
 				}
@@ -494,4 +467,38 @@ func (c *Compactor) EnforceL0Retention(ctx context.Context, retention time.Durat
 	c.logger.Info("l0 retention enforced", "deleted_count", len(deleted), "max_l1_txid", maxL1TXID)
 
 	return nil
+}
+
+// snapshotGapChecker reports whether a SnapshotLevel file spans a TXID range.
+// A ladder level skips TXIDs covered by a snapshot (Compact skips source files
+// the latest snapshot wholly covers), so a gap at that level is valid when a
+// snapshot spans the missing range. Snapshots are listed on the first call so
+// the common (gapless) path makes no extra request.
+type snapshotGapChecker struct {
+	client    ReplicaClient
+	snapshots []*ltx.FileInfo
+	loaded    bool
+}
+
+func (s *snapshotGapChecker) covers(ctx context.Context, minTXID, maxTXID ltx.TXID) (bool, error) {
+	if !s.loaded {
+		itr, err := s.client.LTXFiles(ctx, SnapshotLevel, 0, false)
+		if err != nil {
+			return false, fmt.Errorf("fetch snapshot ltx files: %w", err)
+		}
+		for itr.Next() {
+			info := *itr.Item()
+			s.snapshots = append(s.snapshots, &info)
+		}
+		if err := itr.Close(); err != nil {
+			return false, fmt.Errorf("close snapshot iterator: %w", err)
+		}
+		s.loaded = true
+	}
+	for _, info := range s.snapshots {
+		if info.MinTXID <= minTXID && info.MaxTXID >= maxTXID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
