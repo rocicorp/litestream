@@ -1432,6 +1432,24 @@ func TestReplica_ValidateLevel(t *testing.T) {
 		}
 	})
 
+	t.Run("L0GapCoveredBySnapshot", func(t *testing.T) {
+		client := file.NewReplicaClient(t.TempDir())
+		replica := litestream.NewReplicaWithClient(nil, client)
+
+		// L0 holds every increment, so a snapshot doesn't excuse a gap there.
+		createTestLTXFile(t, client, 0, 1, 2)
+		createTestLTXFile(t, client, 0, 5, 7)
+		createTestLTXFile(t, client, litestream.SnapshotLevel, 1, 4)
+
+		errs, err := replica.ValidateLevel(context.Background(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs) != 1 || errs[0].Type != "gap" {
+			t.Fatalf("expected 1 gap error, got %v", errs)
+		}
+	})
+
 	t.Run("OverlapDetected", func(t *testing.T) {
 		client := file.NewReplicaClient(t.TempDir())
 		replica := litestream.NewReplicaWithClient(nil, client)

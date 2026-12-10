@@ -2104,8 +2104,9 @@ type ValidationError struct {
 }
 
 // ValidateLevel checks LTX files at the given level are sorted and contiguous.
-// A gap that a snapshot spans is not an error: compaction skips the TXIDs the
-// latest snapshot covers, and restore starts from that snapshot.
+// Above L0, a gap that a snapshot spans is not an error: compaction skips the
+// TXIDs the latest snapshot covers, and restore starts from that snapshot. L0
+// holds every replicated increment, so any gap there is reported.
 // Returns a slice of validation errors (empty if valid).
 func (r *Replica) ValidateLevel(ctx context.Context, level int) ([]ValidationError, error) {
 	itr, err := r.Client.LTXFiles(ctx, level, 0, false)
@@ -2144,13 +2145,15 @@ func (r *Replica) ValidateLevel(ctx context.Context, level int) ([]ValidationErr
 		expectedMinTXID := prevInfo.MaxTXID + 1
 		if info.MinTXID != expectedMinTXID {
 			if info.MinTXID > expectedMinTXID {
-				covered, err := snapshots.covers(ctx, expectedMinTXID, info.MinTXID-1)
-				if err != nil {
-					return nil, err
-				}
-				if covered {
-					prevInfo = info
-					continue
+				if level > 0 {
+					covered, err := snapshots.covers(ctx, expectedMinTXID, info.MinTXID-1)
+					if err != nil {
+						return nil, err
+					}
+					if covered {
+						prevInfo = info
+						continue
+					}
 				}
 				errors = append(errors, ValidationError{
 					Level:    level,
