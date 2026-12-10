@@ -1396,6 +1396,42 @@ func TestReplica_ValidateLevel(t *testing.T) {
 		}
 	})
 
+	t.Run("GapCoveredBySnapshot", func(t *testing.T) {
+		client := file.NewReplicaClient(t.TempDir())
+		replica := litestream.NewReplicaWithClient(nil, client)
+
+		// Compaction skipped TXIDs 3-4 because the snapshot covers them.
+		createTestLTXFile(t, client, 1, 1, 2)
+		createTestLTXFile(t, client, 1, 5, 7)
+		createTestLTXFile(t, client, litestream.SnapshotLevel, 1, 4)
+
+		errs, err := replica.ValidateLevel(context.Background(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs) != 0 {
+			t.Fatalf("expected no errors, got %v", errs)
+		}
+	})
+
+	t.Run("GapNotCoveredBySnapshot", func(t *testing.T) {
+		client := file.NewReplicaClient(t.TempDir())
+		replica := litestream.NewReplicaWithClient(nil, client)
+
+		// The snapshot ends at TXID 3, so TXID 4 is still missing.
+		createTestLTXFile(t, client, 1, 1, 2)
+		createTestLTXFile(t, client, 1, 5, 7)
+		createTestLTXFile(t, client, litestream.SnapshotLevel, 1, 3)
+
+		errs, err := replica.ValidateLevel(context.Background(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs) != 1 || errs[0].Type != "gap" {
+			t.Fatalf("expected 1 gap error, got %v", errs)
+		}
+	})
+
 	t.Run("OverlapDetected", func(t *testing.T) {
 		client := file.NewReplicaClient(t.TempDir())
 		replica := litestream.NewReplicaWithClient(nil, client)
